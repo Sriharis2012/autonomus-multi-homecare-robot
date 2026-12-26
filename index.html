@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>STEM Bot V1</title>
+<meta name="theme-color" content="#0f1419">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="STEM Bot">
+<style>
+:root{--bg:#0f1419;--card:#1a212b;--line:#2a3441;--fg:#e8edf3;--mut:#8b98a8;--acc:#3ba3ff;--ok:#2fd27a;--bad:#ff4d4d}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,sans-serif}
+.wrap{max-width:560px;margin:0 auto;padding:10px;display:grid;gap:10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px}
+h1{font-size:16px;margin:0 0 8px;display:flex;justify-content:space-between;align-items:center}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--bad);margin-right:6px}
+.dot.ok{background:var(--ok)}
+#vid{position:relative;aspect-ratio:4/3;background:#000;border-radius:10px;overflow:hidden}
+#vid img{width:100%;height:100%;object-fit:contain;display:block;image-rendering:auto}
+#camOff{position:absolute;inset:0;display:none;align-items:center;justify-content:center;color:var(--mut)}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px;text-align:center}
+.stats div{background:#121820;border-radius:8px;padding:6px 2px;font-size:12px;color:var(--mut)}
+.stats b{display:block;font-size:14px;color:var(--fg)}
+.row{display:grid;grid-template-columns:1fr 130px;gap:10px;align-items:center}
+#pad{width:min(56vw,240px);aspect-ratio:1;border-radius:50%;background:radial-gradient(circle,#202a36,#141a22);border:2px solid var(--line);position:relative;touch-action:none;user-select:none;margin:auto}
+#knob{position:absolute;left:50%;top:50%;width:34%;height:34%;margin:-17% 0 0 -17%;border-radius:50%;background:var(--acc);box-shadow:0 0 18px #3ba3ff66;pointer-events:none}
+.col{display:grid;gap:8px}
+button{font:inherit;color:var(--fg);background:#232d3a;border:1px solid var(--line);border-radius:10px;padding:12px 6px;touch-action:manipulation;user-select:none}
+button.hold{touch-action:none}
+button.on{background:var(--acc);color:#04121f;border-color:var(--acc);font-weight:700}
+#stop{background:var(--bad);color:#fff;border-color:var(--bad);font-weight:800;padding:16px}
+.modes{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.tog{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+#login{position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:20px;z-index:10}
+#login form{width:min(360px,100%);display:grid;gap:12px}
+#login input{font:inherit;color:var(--fg);background:#121820;border:1px solid var(--line);border-radius:10px;padding:12px}
+#err{color:var(--bad);min-height:1.2em;font-size:13px}
+</style></head><body>
+
+<div id="login"><form id="lf">
+  <h1 style="font-size:20px">STEM Bot V1</h1>
+  <input id="pw" type="password" placeholder="Operator password" autocomplete="current-password">
+  <button class="on" type="submit">Log in</button>
+  <div id="err"></div>
+</form></div>
+
+<div class="wrap">
+<div class="card"><h1><span>STEM Bot V1</span><span><span class="dot" id="dLink"></span><span id="tLink">connecting</span></span></h1>
+<div id="vid"><img id="cam" alt="camera"><div id="camOff">Camera offline</div></div>
+<div class="stats"><div>Distance<b id="sDist">-</b></div><div>Motion<b id="sMot">-</b></div><div>IR<b id="sIr">-</b></div><div>State<b id="sState">-</b></div></div></div>
+<div class="card"><div class="row"><div id="pad"><div id="knob"></div></div>
+<div class="col"><button class="hold" id="spinL">&#8634; Spin L</button><button class="hold" id="spinR">Spin R &#8635;</button><button id="stop">STOP</button></div></div></div>
+<div class="card"><div class="modes">
+<button data-m="0">Manual</button><button data-m="1">Vacuum</button><button data-m="2">Mower</button><button data-m="3">Mop</button><button data-m="4">Auto-Dock</button></div>
+<div class="tog"><button id="tAuto">Auto-roam: OFF</button><button id="tSafe">Presence safety: OFF</button></div></div>
+</div>
+
+<script>
+// >>> Set this to your Render API address (https, no trailing slash) <<<
+const API_BASE='https://YOUR-API-NAME.onrender.com';
+
+const $=s=>document.querySelector(s);
+const STATES=['Idle','Driving','Avoiding','Dock: search','Dock: align','Dock: approach','Docked','Dock failed','Link lost','Blocked','Paused','Scanning','Mowing (reverse)'];
+let TOKEN=sessionStorage.getItem('tok')||'';
+let ws=null,wsEverOpen=false,robotOn=false,lastTel=0,espLink=1;
+let jx=0,jy=0,spin=0,wasMoving=false,auto=0,safe=0,mode=0,dragging=false;
+
+/* ---------- login ---------- */
+$('#lf').addEventListener('submit',async e=>{
+  e.preventDefault();$('#err').textContent='';
+  try{
+    const r=await fetch(API_BASE+'/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:$('#pw').value})});
+    const j=await r.json();
+    if(!r.ok){$('#err').textContent=j.error||'Login failed';return;}
+    TOKEN=j.token;sessionStorage.setItem('tok',TOKEN);start();
+  }catch(err){$('#err').textContent='Cannot reach server';}
+});
+function showLogin(){sessionStorage.removeItem('tok');TOKEN='';$('#login').style.display='flex';if(ws){ws.onclose=null;ws.close();ws=null;}}
+function start(){$('#login').style.display='none';connect();startCam();}
+
+/* ---------- websocket ---------- */
+const send=m=>{if(ws&&ws.readyState===1)ws.send(m);};
+function connect(){
+  wsEverOpen=false;
+  ws=new WebSocket(API_BASE.replace(/^http/,'ws')+'/ui?session='+TOKEN);
+  ws.onopen=()=>{wsEverOpen=true;};
+  ws.onmessage=e=>{
+    let s;try{s=JSON.parse(e.data);}catch(x){return;}
+    if(s.offline){robotOn=false;paintLink();return;}
+    if(s.robot!==undefined&&s.mode===undefined){robotOn=!!s.robot;paintLink();return;}
+    robotOn=true;lastTel=Date.now();
+    mode=s.mode;auto=s.auto;safe=s.safe;
+    $('#sDist').textContent=s.dist<0?'-':(s.dist>=400?'>4 m':s.dist+' cm');
+    $('#sMot').textContent=s.motion?'YES':'no';
+    $('#sIr').textContent=s.ir;
+    $('#sState').textContent=STATES[s.state]||s.state;
+    $('#camOff').style.display=s.cam?'none':'flex';
+    espLink=s.link;paintLink();paint();
+  };
+  ws.onclose=()=>{
+    robotOn=false;paintLink();
+    if(!wsEverOpen){showLogin();return;}     // rejected: session expired or server restarted
+    setTimeout(()=>{if(TOKEN)connect();},2000);
+  };
+}
+function paintLink(){
+  const fresh=Date.now()-lastTel<2500;
+  const ok=ws&&ws.readyState===1&&robotOn&&fresh&&espLink!==0;
+  $('#dLink').className='dot'+(ok?' ok':'');
+  $('#tLink').textContent=!(ws&&ws.readyState===1)?'no server':(!robotOn?'robot offline':(ok?'robot linked':'no motor link'));
+}
+setInterval(()=>paintLink(),1000);
+setInterval(()=>send('K'),1000);             // keep-alive so the robot knows someone is watching
+
+/* ---------- joystick ---------- */
+const pad=$('#pad'),knob=$('#knob');
+function padMove(e){const r=pad.getBoundingClientRect(),R=r.width/2,L=R*0.72;let dx=e.clientX-r.left-R,dy=e.clientY-r.top-R;const d=Math.hypot(dx,dy);if(d>L){dx*=L/d;dy*=L/d;}
+ knob.style.transform='translate('+dx+'px,'+dy+'px)';jx=Math.round(dx/L*100);jy=Math.round(-dy/L*100);if(Math.abs(jx)<8)jx=0;if(Math.abs(jy)<8)jy=0;}
+pad.addEventListener('pointerdown',e=>{dragging=true;pad.setPointerCapture(e.pointerId);padMove(e);});
+pad.addEventListener('pointermove',e=>{if(dragging)padMove(e);});
+const padEnd=()=>{dragging=false;jx=0;jy=0;knob.style.transform='translate(0,0)';};
+pad.addEventListener('pointerup',padEnd);pad.addEventListener('pointercancel',padEnd);
+function holdBtn(id,v){const b=$(id);b.addEventListener('pointerdown',e=>{b.setPointerCapture(e.pointerId);spin=v;});const up=()=>{if(spin===v)spin=0;};b.addEventListener('pointerup',up);b.addEventListener('pointercancel',up);}
+holdBtn('#spinL',-1);holdBtn('#spinR',1);
+setInterval(()=>{let x=jx,y=jy;if(spin){x=spin*100;y=0;}const mv=(x!==0||y!==0);
+ if(mv||wasMoving){send('D,'+x+','+y);wasMoving=mv;}},100);
+
+/* ---------- buttons ---------- */
+document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{send('M,'+b.dataset.m);mode=+b.dataset.m;paint();});
+$('#stop').onclick=()=>{jx=0;jy=0;spin=0;send('S');mode=0;auto=0;paint();};
+function sendFlags(){send('F,'+auto+','+safe);paint();}
+$('#tAuto').onclick=()=>{auto^=1;sendFlags();};
+$('#tSafe').onclick=()=>{safe^=1;sendFlags();};
+function paint(){document.querySelectorAll('[data-m]').forEach(b=>b.classList.toggle('on',+b.dataset.m===mode));
+ $('#tAuto').textContent='Auto-roam: '+(auto?'ON':'OFF');$('#tAuto').classList.toggle('on',!!auto);
+ $('#tSafe').textContent='Presence safety: '+(safe?'ON':'OFF');$('#tSafe').classList.toggle('on',!!safe);}
+
+/* ---------- video ---------- */
+const cam=$('#cam');
+function startCam(){if(TOKEN)cam.src=API_BASE+'/stream?session='+TOKEN+'&t='+Date.now();}
+cam.onerror=()=>setTimeout(startCam,2000);
+
+/* ---------- keyboard ---------- */
+const keys={};
+function kb(){if(dragging)return;jy=(keys.w||keys.arrowup?100:0)-(keys.s||keys.arrowdown?100:0);jx=(keys.d||keys.arrowright?100:0)-(keys.a||keys.arrowleft?100:0);spin=keys.e?1:(keys.q?-1:0);}
+addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return;keys[e.key.toLowerCase()]=1;kb();});
+addEventListener('keyup',e=>{delete keys[e.key.toLowerCase()];kb();});
+
+paint();
+if(TOKEN)start();
+</script></body></html>
